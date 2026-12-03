@@ -45,6 +45,7 @@ export const NET = {
   chatMaxLen: 120,
   chatPerSecond: 2,
   maxRooms: 50,
+  maxConnectionsPerIp: 16, // 서버 IP 별 동시 WebSocket 수(공유기·NAT 뒤 여러 명을 감안). MAX_CONN_PER_IP 로 바꾼다
 };
 
 // 입력 버튼 비트마스크
