@@ -35,7 +35,24 @@ const TYPES = {
   '.ico': 'image/x-icon',
 };
 
-export function createServer({ port = 8080, host = '0.0.0.0', log = console.log } = {}) {
+// 접속한 클라이언트의 IP. trustProxy 이면 앞단 프록시가 붙인 X-Forwarded-For 의 마지막 값(프록시가 본 주소)을 쓴다.
+// 클라이언트가 직접 보낸 앞쪽 값은 위조할 수 있으므로 쓰지 않는다.
+export function clientIp(req, trustProxy) {
+  if (trustProxy) {
+    const xff = req.headers['x-forwarded-for'];
+    const last = typeof xff === 'string' ? xff.split(',').pop().trim() : '';
+    if (last) return last;
+  }
+  return req.socket.remoteAddress || '';
+}
+
+export function createServer({
+  port = 8080,
+  host = '0.0.0.0',
+  log = console.log,
+  maxConnectionsPerIp = NET.maxConnectionsPerIp,
+  trustProxy = false,
+} = {}) {
   const lobby = new Lobby({ log });
   const rooms = lobby.rooms;
 
@@ -93,13 +110,29 @@ export function createServer({ port = 8080, host = '0.0.0.0', log = console.log 
 
   const wss = new WebSocketServer({ server, path: '/ws', maxPayload: NET.maxMessageBytes });
 
-  wss.on('connection', (ws) => {
+  // IP 별 동시 WebSocket 수. 한도를 넘으면 이유를 알려 주고 바로 닫아 Lobby·방 자원을 쓰지 않게 한다(0 이면 제한 없음).
+  const connsByIp = new Map();
+
+  wss.on('connection', (ws, req) => {
+    ws.on('error', () => {});
+    const ip = clientIp(req, trustProxy);
+    const count = connsByIp.get(ip) || 0;
+    if (maxConnectionsPerIp > 0 && count >= maxConnectionsPerIp) {
+      ws.send(JSON.stringify({ t: 'error', code: 'too_many_connections', message: '같은 주소에서 접속한 연결이 너무 많습니다. 다른 탭을 닫고 다시 시도해 주세요.' }));
+      ws.close(4000, 'too_many_connections');
+      return;
+    }
+    connsByIp.set(ip, count + 1);
     const session = lobby.connect(ws);
     ws.on('message', (data, isBinary) => {
       if (!isBinary) session.message(data.toString());
     });
-    ws.on('close', session.closed);
-    ws.on('error', () => {});
+    ws.on('close', () => {
+      const left = (connsByIp.get(ip) || 1) - 1;
+      if (left > 0) connsByIp.set(ip, left);
+      else connsByIp.delete(ip);
+      session.closed();
+    });
   });
 
   const stopLoop = startFixedLoop(() => lobby.tick());
@@ -131,7 +164,14 @@ const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPat
 if (isMain) {
   const port = Number(process.env.PORT) || 8080;
   const host = process.env.HOST || '0.0.0.0';
-  const app = createServer({ port, host });
+  const limitEnv = process.env.MAX_CONN_PER_IP;
+  const maxConnectionsPerIp = limitEnv === undefined || limitEnv === '' ? NET.maxConnectionsPerIp : Number(limitEnv);
+  if (!Number.isInteger(maxConnectionsPerIp) || maxConnectionsPerIp < 0) {
+    console.error(`MAX_CONN_PER_IP 는 0 이상의 정수여야 합니다: ${limitEnv}`);
+    process.exit(1);
+  }
+  const trustProxy = process.env.TRUST_PROXY === '1';
+  const app = createServer({ port, host, maxConnectionsPerIp, trustProxy });
   const addr = await app.listen();
   console.log(`Riftline 서버 실행 중: http://localhost:${addr.port}`);
   for (const ip of lanAddresses()) console.log(`  같은 네트워크에서 접속: http://${ip}:${addr.port}`);

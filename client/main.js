@@ -58,8 +58,13 @@ async function refreshRooms() {
   const ul = $('rooms');
   try {
     const res = await fetch('api/rooms', { cache: 'no-store' });
-    if (res.status === 404) return enterStaticMode(); // 게임 서버는 항상 이 경로를 제공한다
+    // 게임 서버는 이 경로에 항상 JSON 배열을 준다. 404(일반 정적 호스팅)이거나, 성공 응답인데 JSON 배열이 아니면
+    // (모든 경로에 index.html 을 주는 SPA 폴백 호스팅) 게임 서버가 없는 것으로 본다. 5xx 같은 실패는 오류로 둔다.
+    if (res.status === 404) return enterStaticMode();
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!(res.headers.get('content-type') || '').includes('application/json')) return enterStaticMode();
     const rooms = await res.json();
+    if (!Array.isArray(rooms)) return enterStaticMode();
     ul.innerHTML = '';
     if (!rooms.length) {
       ul.innerHTML = '<li class="empty">열린 방이 없습니다. 새로 만들어 보세요.</li>';
